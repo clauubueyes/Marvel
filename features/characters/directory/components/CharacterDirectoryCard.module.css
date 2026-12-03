@@ -1,0 +1,15 @@
+/*
+ * ENLACE DE LA TARJETA DEL DIRECTORIO
+ * Capa invisible que hace clicable toda la tarjeta. El contenedor
+ * `.character-directory-card` sigue siendo global porque lo comparten las hojas
+ * de personajes y de favoritos.
+ */
+:global(.character-directory-card) > .character-card-link {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+.character-card-link:focus-visible {
+  outline: 2px solid var(--card-accent);
+  outline-offset: -4px;
+}

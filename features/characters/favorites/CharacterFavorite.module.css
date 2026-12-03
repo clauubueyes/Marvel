@@ -1,13 +1,9 @@
-/* Isolated controls: do not change card dimensions, typography or motion. */
-.character-directory-card > .character-card-link {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-}
-.character-card-link:focus-visible {
-  outline: 2px solid var(--card-accent);
-  outline-offset: -4px;
-}
+/*
+ * BOTÓN DE FAVORITO
+ * Dos presentaciones: superpuesto en la tarjeta del directorio y en línea dentro
+ * de la ficha. Los contenedores `.character-directory-card` y `.profile-title`
+ * siguen siendo globales porque los comparten otras hojas de personajes.
+ */
 .character-favorite {
   position: absolute;
   top: 16px;
@@ -45,7 +41,7 @@
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
-.profile-title > .character-favorite {
+:global(.profile-title) > .character-favorite {
   position: relative;
   top: auto;
   right: auto;
@@ -62,12 +58,12 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
   font-size: 12px;
 }
-.profile-title > .character-favorite .character-favorite-control {
+:global(.profile-title) > .character-favorite .character-favorite-control {
   min-height: 40px;
   font-size: 12px;
   letter-spacing: 0.08em;
 }
-.profile-title > .character-favorite small {
+:global(.profile-title) > .character-favorite small {
   padding-left: 13px;
   border-left: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   font-size: 10px;
@@ -80,16 +76,16 @@
   }
 }
 @media (max-width: 700px) {
-  .character-directory-card > .character-favorite {
+  :global(.character-directory-card) > .character-favorite {
     top: 14px;
     right: 14px;
   }
-  .profile-title > .character-favorite {
+  :global(.profile-title) > .character-favorite {
     margin-top: 16px;
     padding: 7px 10px;
     gap: 10px;
   }
-  .profile-title > .character-favorite small {
+  :global(.profile-title) > .character-favorite small {
     padding-left: 10px;
   }
 }

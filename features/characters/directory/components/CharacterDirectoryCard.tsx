@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import type { Character } from "@/types/character";
 import { CharacterFavorite } from "@/features/characters/favorites/CharacterFavorite";
+import styles from "./CharacterDirectoryCard.module.css";
 
 export function CharacterDirectoryCard({
   character,
@@ -40,7 +41,7 @@ export function CharacterDirectoryCard({
         ABRIR EXPEDIENTE <i>↗</i>
       </b>
       <Link
-        className="character-card-link"
+        className={styles["character-card-link"]}
         href={`/personajes/${character.id}`}
         aria-label={`Abrir expediente de ${character.name}`}
       />

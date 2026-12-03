@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCharacterFavorites } from "@/hooks/useCharacterFavorites";
+import styles from "./CharacterFavorite.module.css";
 
 const formatFans = new Intl.NumberFormat("es-ES", { useGrouping: true });
 
@@ -11,10 +12,10 @@ export function CharacterFavorite({ characterId, name }: { characterId: string; 
   const selected = favorite === characterId;
   const count = counts[characterId] ?? 0;
   return (
-    <div className="character-favorite" aria-busy={pending}>
+    <div className={styles["character-favorite"]} aria-busy={pending}>
       {!userId && initialized ? (
         <Link
-          className="character-favorite-control"
+          className={styles["character-favorite-control"]}
           href="/cuenta"
           aria-label={`Inicia sesión para elegir a ${name} como favorito`}
         >
@@ -22,7 +23,7 @@ export function CharacterFavorite({ characterId, name }: { characterId: string; 
         </Link>
       ) : (
         <button
-          className="character-favorite-control"
+          className={styles["character-favorite-control"]}
           type="button"
           aria-pressed={selected}
           aria-label={`${selected ? "Quitar a" : "Elegir a"} ${name} como favorito`}
@@ -39,7 +40,7 @@ export function CharacterFavorite({ characterId, name }: { characterId: string; 
       </small>
       {error && (
         <button
-          className="character-favorite-retry"
+          className={styles["character-favorite-retry"]}
           type="button"
           title={error}
           aria-label={`${error} Reintentar favoritos de ${name}`}
