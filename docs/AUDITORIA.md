@@ -1,322 +1,295 @@
 # Auditoría del código — NEXUS / Guía Marvel
 
 > Proyecto: `marvel-nexus` v0.1.0 · Next.js (App Router) + TypeScript + Supabase
-> Fecha: 23 de septiembre de 2026
-> Rama evaluada: `feature/documentandoCodigo`
+> Última revisión: 3 de diciembre de 2026 · Rama: `development`
+> Auditoría original: 23 de septiembre de 2026 (`feature/documentandoCodigo`)
+
+Este documento se ha **reordenado por impacto en la web**: primero lo que más mejora la
+experiencia y la mantenibilidad, después la evolución de producto y, al final, el historial
+de lo ya cerrado. Los identificadores (`H2`, `M2`, `P1-6`…) se conservan para no romper las
+referencias de [`Roadmap.md`](../Roadmap.md).
+
+Cómo leer el estado de cada ítem:
+
+| Estado        | Significado                                                      |
+| ------------- | ---------------------------------------------------------------- |
+| 🔴 Pendiente  | No iniciado o solo diagnosticado.                                |
+| 🟡 En curso   | Hay trabajo hecho, pero no cubre el alcance completo del ítem.   |
+| 🟢 Resuelto   | Implementado, probado y documentado. Vive en §6 (historial).     |
+| ✅ Verificado | Ya estaba hecho antes de planificarse; no requirió código nuevo. |
 
 ---
 
 ## 1. Resumen ejecutivo
 
-NEXUS es una guía editorial en español del universo Marvel con calidad muy por encima
-de la media para un proyecto fan. El código está bien tipado, la arquitectura por capas
-es limpia, el sistema de spoilers y progreso está cuidadosamente diseñado y existe una
-estrategia de pruebas real (unit + migraciones con PGlite + e2e con Playwright).
+NEXUS sigue siendo un proyecto **notablemente sano**: tipado estricto, arquitectura por capas,
+spoilers fail-closed, RLS probada sobre Postgres real en memoria (PGlite) y una estrategia de
+pruebas poco habitual en un proyecto fan.
 
-La auditoría encuentra pocos defectos críticos. La mayoría de recomendaciones son de
-**evolución**: simplificar empalmes heredados (CSS global, páginas monofichero), mover la
-persistencia actual de `localStorage` a la cuenta cuando es posible, añadir índice de
-búsqueda en servidor, y abrir horizontes de producto (ranking comunitario real, IA
-generativa de guía, PWA, watchlist, modo oscuro, i18n).
+Desde la primera auditoría se cerró la FASE 0 completa y casi toda la FASE 1. El código real
+ha corregido además dos diagnósticos que estaban desactualizados: `movie_progress` ya guarda
+slugs de títulos (no hacía falta `title_progress`) y `get_character_favorites()` ya devuelve el
+agregado del ranking (no hacía falta una RPC nueva).
 
-Puntuación por áreas (1–10):
+Lo que hoy separa a NEXUS de su mejor versión **no es corrección, es acabado**:
 
-| Área                        | Nota | Comentario                                                                                                          |
-| --------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------- |
-| Arquitectura y organización | 9    | Capas `config / data / types / repositories / services / features / hooks` muy coherentes.                          |
-| Tipado y seguridad          | 9    | `strict: true`, validación de claves en build, RLS fuerte probada en PGlite.                                        |
-| Rendimiento                 | 8    | Páginas estáticas, `Image` optimizada, prefetch OK; dependencias pesadas (three/gsap) sin cargar de forma perezosa. |
-| SEO y accesibilidad         | 7    | Metadata, sitemap y JSON-LD excelentes; HTML muy comprimido en una línea y contraste/focus mejorables.              |
-| Mantenibilidad              | 7    | Estilos `@import` globales y JSX denso en una línea dificultan el trabajo futuro.                                   |
-| Estado y persistencia       | 8    | Stores con `useSyncExternalStore` bien diseñados; `localStorage` duplica estado que Supabase ya persiste.           |
-| Testing                     | 9    | Contratos unit, migraciones sobre Postgres real en memoria y e2e con mocks de Supabase.                             |
-| Seguridad de datos          | 9    | Consent Mode v2, sanitización de PII, proxy de imágenes con validación de hostname.                                 |
+1. **CSS**: sigue habiendo una cascada global de 26 hojas por `@import`; el único módulo
+   (`features/search/Search.module.css`) es un piloto de #13. Es el mayor lastre de
+   mantenibilidad y el bloqueo del tema claro.
+2. **Accesibilidad**: hay `skip-link`, `aria-*` y foco, pero no existe verificación automática
+   de contraste (ni Lighthouse CI ni pa11y/axe).
+3. **Búsqueda**: es 100 % cliente sobre un índice construido en build; escala mal con el
+   catálogo y no aprovecha caché de servidor.
+4. **Producto**: falta la sección "CONTINUAR / SIGUIENTE A VER", que es el mayor retorno de
+   usuario con la base de progreso que ya existe.
 
----
+Puntuación por áreas (1–10), revisada a fecha de hoy:
 
-## 2. Fortalezas (lo que está bien hecho)
-
-1. **Separación de responsabilidades impecable**:
-   - `repositories/` aíslan el acceso a datos; `features/` encapsulan UI por dominio
-     (`home`, `characters`, `titles`, `search`, `account`, `spoilers`…).
-   - `config/`, `constants/` y `types/` concentran la configuración y los contratos.
-   - Referencias: `config/site.ts`, `repositories/contentRepository.ts`, `features/characters/directory/`.
-
-2. **Sistema de spoilers robusto y seguro por diseño** (`docs/spoiler-progress.md`):
-   - `canRevealSpoiler` + `protectContent` (`services/progress/spoilerPolicy.ts`) nunca
-     parciales: se sustituye el contenido completo por un reemplazo neutro.
-   - Fail-closed: sin `ready`, sin JS o con error, nada protegido se renderiza ni se descarga
-     (verificado en `tests/e2e/account.spec.ts`, líneas 233–255).
-   - Contenido no revisado (`UNREVIEWED_SPOILER`) nunca es público por defecto.
-
-3. **Seguridad real**:
-   - RLS forzada con policies de "solo propietario" en todas las tablas
-     (`supabase/migrations/*.sql`) y verificación de denegación en los tests PGlite.
-   - `assertPublicSupabaseKey` (`config/supabaseEnvironment.ts`) y chequeo en `next.config.ts`
-     rompen el build si se intenta empaquetar una clave privilegiada en `NEXT_PUBLIC_*`.
-   - PII sanitizado en analytics (`safeText`/`safeSearchTerm`), YouTube
-     `youtube-nocookie.com`, proxy de imágenes que valida hostnames
-     (`app/api/title-image/route.ts:12`).
-
-4. **Calidad de datos garantizada en build**:
-   - `npm run build` ejecuta `validate:content` + `audit:content`; el build falla si hay
-     slugs duplicados, enlaces rotos, requisitos de spoiler inválidos o relaciones rotas.
-
-5. **Estrategia de tests inusual y valiosa**:
-   - Los tests de migración ejecutan el SQL real contra **PGlite** (Postgres en memoria)
-     y verifican RLS, constraints y cascadas, no solo que "compile".
-
-6. **Degradación elegante en todos los servicios externos**:
-   - RSS con fallback estático (`newsFeedService.ts`), audio y analytics que nunca rompen la
-     UI, stores que revierten a estado confirmado ante escrituras fallidas.
+| Área                        | Nota | Comentario actual                                                                                        |
+| --------------------------- | ---- | -------------------------------------------------------------------------------------------------------- |
+| Arquitectura y organización | 9    | Capas `config / data / types / repositories / services / features / hooks` coherentes; `EditorialShell`. |
+| Tipado y seguridad          | 9    | `strict: true`, validación en build, RLS fuerte probada en PGlite.                                       |
+| Rendimiento                 | 8    | Páginas estáticas, `Image` optimizada, GSAP diferido; pesa el índice de búsqueda en cliente.             |
+| SEO y accesibilidad         | 8    | Metadata, sitemap dinámico y JSON-LD muy buenos; falta contraste/foco verificado automáticamente.        |
+| Mantenibilidad              | 6    | `@import` global y ~1.100 literales de color por tokenizar; un solo CSS Module de piloto.                |
+| Estado y persistencia       | 9    | Stores con `useSyncExternalStore`, volcado de invitado y multi-dispositivo ya resueltos.                 |
+| Testing                     | 9    | Contratos unit, migraciones sobre Postgres real en memoria y e2e con Supabase mockeado.                  |
+| Seguridad de datos          | 9    | Consent Mode v2, sanitización de PII, proxy de imágenes con validación de hostname.                      |
 
 ---
 
-## 3. Áreas de mejora
+## 2. Fortalezas (lo que no hay que tocar sin motivo)
 
-Ordenadas por prioridad. Cada ítem indica _qué_, _dónde_ y _cómo_.
-
-### 3.1 Prioridad alta
-
-#### H1. Mover persistencia de `localStorage` a la cuenta de Supabase
-
-- **Dónde**: `useMovieProgress.ts`, `usePersistentStringSet.ts` (`hooks/`), `constants/titleDirectory.ts` (clave `TITLE_PROGRESS_STORAGE_KEY`), favoritos en cuenta.
-- **Problema**: el progreso de "títulos vistos" y la preferencia `allowSpoilers` viven en
-  `localStorage` cuando el usuario tiene cuenta. Hoy solo `movie_progress` por personaje y
-  `character_favorites` están en Supabase.
-- **Cómo**: añadir tabla `title_progress (user_id, title_id, watched_at)` con RLS idéntica a
-  `movie_progress`, replicar el patrón `MovieProgressStore` -> `TitleProgressStore`, y verter
-  valores locales a remoto en el primer login (migración de datos). Esto habilita multi-dispositivo.
-
-> **Resuelto** — `feature/ProgresoTitulosMultiDispositivo`. El diagnóstico de este ítem
-> estaba desactualizado en dos puntos: `movie_progress` **no** es "por personaje", sino que ya
-> guarda slugs de títulos en `movie_id` con la RLS correspondiente, así que ni la tabla
-> `title_progress` ni un `TitleProgressStore` eran necesarios y el progreso de cuenta ya era
-> multi-dispositivo. Lo que faltaba era el último paso: verter el progreso de invitado.
->
-> - `features/account/importGuestProgress.ts` importa las claves `nexus:titles:watched` y
->   `nexus:route:<slug>` al iniciar sesión, solo **añadiendo** títulos que la cuenta no tiene
->   vistos para no perder lo sincronizado desde otro dispositivo.
-> - Los ids ausentes del catálogo se descartan; las claves de invitado se borran solo cuando
->   la escritura se confirma (`MovieProgressStore.whenSettled`), de modo que un fallo deja el
->   progreso local intacto y el siguiente login reintenta.
-> - El catálogo y el lector de almacenamiento se importan de forma diferida: esta vía no debe
->   entrar en el bundle inicial que `AccountProvider` comparte con todas las páginas.
-> - Invierte la decisión que `docs/supabase.md` recogía como "nunca se importan a cuentas".
-
-#### H2. Refactorizar estilos: salir del `@import` global monolítico
-
-- **Dónde**: `app/globals.css` y `styles/*.css` (base, navigation, responsive, legal…).
-- **Problema**: toda la UI se resuelve por cascada de `@import` y selectores globales
-  (páginas con clases largas en una línea). El CSS crece y no hay aislamiento ni _scoping_;
-  modificar una regla puede romper otra pantalla sin test que lo detecte.
-- **Cómo**: migrar gradualmente a CSS Modules (`*.module.css`) por feature, empezando por
-  `features/*/styles`, o a `tailwind`/`vanilla-extract` si se quiere diseño-sistema.
-  Mantener `globals.css` solo para tokens (colores, tipografías) y resets.
-
-#### H3. Reducir densidad del JSX (legibilidad y diff)
-
-- **Dónde**: `app/personajes/page.tsx`, `app/titulos/page.tsx`, `app/page.tsx`,
-  `features/home/components/*`, entre otros; el historial reciente ya contiene commits de
-  retoques de línea que indican fricción.
-- **Problema**: secciones enteras del layout están en una sola línea (p. ej.
-  `app/personajes/page.tsx:21`), lo que dificulta la legibilidad, el diff y el debugging.
-- **Cómo**: formatear con `prettier --print-width 100` y `tabWidth: 2`, y traer un
-  `.prettierrc.yml` al repo (hoy no existe). Añadir `lint-staged` + `husky` para que se
-  apliquen antes de cada commit.
-
-> **Resuelto** — `feature/FormatearCodigo`. `.prettierrc` y el hook `husky` (`npx
-lint-staged`) ya existían, así que el trabajo real fue normalizar el repo completo
-> (47 ficheros) y ampliar `lint-staged` a `.mjs`, `.cjs`, `.yml` y `.yaml`, que antes
-> se colaban sin formatear. `npx prettier --check .` en verde. Rama fusionada en
-> `90664ff`.
-
-#### H4. Vendor de librerías pesadas con carga perezosa
-
-- **Dónde**: `package.json` (`gsap`, `three`), `utils/characterMotion.ts`, `useMotionEffects.ts`.
-- **Problema**: `three` (~600 KB) y `gsap` están como dependencias aunque los efectos actuales
-  son IntersectionObserver + CSS custom props en `requestAnimationFrame`
-  (`useMotionEffects.ts`).
-- **Cómo**: si se usan de verdad (¿portales 3D futuros?), cargarlas con `next/dynamic`. Si no,
-  eliminarlas de `dependencies`. Idem revisar `sharp` (¿se usa solo en scripts de build?).
-
-> **Resuelto** — `feature/OptimizarGsap`.
->
-> - `three` no se usaba en el sitio: solo en un prototipo 3D de Iron Man que no es código
->   de la app. `ironman-source/` salió del índice y quedó en `.gitignore` (`2f7a6c3`).
-> - `gsap` sí se usa y ahora se carga perezosamente en `StorylineRail` vía
->   `next/dynamic` (`37d7172`). En `CharacterStory` se mantiene estático a propósito: su
->   animación arranca con `gsap.set(..., { opacity: 0 })`, así que cargarlo bajo demanda
->   produce un parpadeo visible antes de ocultarse el contenido. Motivo documentado en el
->   propio componente (`f388dcf`).
-> - `sharp` se queda en `dependencies`: Next 16 lo necesita en runtime para optimizar
->   imágenes en producción, no solo en build. Decisión documentada en
->   `docs/DOCUMENTACION.md`.
->
-> Pendiente de medición: la reducción de bundle inicial no es apreciable mientras
-> `CharacterStory` siga importando GSAP estático. Queda como medición pendiente, no como
-> trabajo pendiente.
-
-### 3.2 Prioridad media
-
-#### M1. `Home` y páginas índice duplican bootstrapping
-
-- **Dónde**: `app/page.tsx:30`, `app/personajes/page.tsx:16`, `app/titulos/page.tsx:31`.
-- **Problema**: `<MotionEffects/>`, `<GlobalNavigation/>`, clases `mcu-home/characters-index`
-  y custom props `--accent`/`--accent-2` se repiten página a página.
-- **Cómo**: crear un layout compartido `app/(marketing)/layout.tsx` (o un componente
-  `EditorialShell`) que centralice `MotionEffects` + `GlobalNavigation` + `skip-link`.
-- **Resuelto**: se optó por el componente `components/layout/EditorialShell`, no por un layout
-  de route group, para poder conservar el orden del DOM con los slots `beforeNavigation` y
-  `afterNavigation` y para no atrapar las páginas de error. El `skip-link` se mantiene en
-  `app/layout.tsx` para no duplicarlo. Ya no queda ningún `<main>` ni ningún montaje manual de
-  `MotionEffects`/`GlobalNavigation` en el repositorio.
-
-#### M2. Índice de búsqueda en cliente ↔ contenido que crece
-
-- **Dónde**: `services/searchService.ts` (índice construido en build), `features/search`.
-- **Problema**: hoy la búsqueda es 100 % cliente (`searchIndex` en runtime). Con 70+
-  personajes, ~90 títulos y 6 rutas aún es aceptable, pero el coste de parsear ese índice
-  crecerá con cada título o personaje nuevo.
-- **Cómo**: exponer `app/api/search/route.ts` que devuelva respuestas ya filtradas y cacheadas
-  (`Cache-Control: stale-while-revalidate`), manteniendo el mismo `searchService` como núcleo;
-  el cliente solo dibuja.
-
-#### M3. `sitemap.ts` con `lastModified` fijo
-
-- **Dónde**: `app/sitemap.ts:10` (`new Date("2026-08-31")`).
-- **Problema**: la fecha es manual; se queda obsoleta.
-- **Cómo**: derivarla de `git log` en build o de `fs.stat` de las fuentes de datos
-  (`data/**`), o dejar la fecha de cada `mcuEntities/characters` individualizada.
-
-> **Resuelto** — `feature/SitemapDinamico`. `app/sitemap.ts` ya no fija una fecha:
-> deriva `lastModified` del `reviewedAt` de cada entrada a través de
-> `utils/editorialDate.ts`, con un parser compartido que acepta tanto ISO como el formato
-> editorial en español. `validation/contentAudit.ts` reutiliza el mismo parser, así que
-> sitemap y auditoría no pueden divergir. Cubierto con `utils/editorialDate.test.ts`
-> (`164fc58`, `5704394`, `bdbac98`).
-
-#### M4. Revisar soporte de pantalla pequeña y contraste en legal/responsive
-
-- **Dónde**: `styles/legal.css`, `styles/responsive.css`, `styles/mobile.css`.
-- **Problema**: hay reglas específicas de responsividad fuera de los módulos de los
-  componentes (la estrategia H2 ayudará); verificar contraste AA en las etiquetas
-  `eyebrow` y texto sobre fondos editoriales oscuros.
-- **Cómo**: ejecutar un test de contraste automatizado (Lighthouse CI o pa11y) en el flujo e2e.
-
-### 3.3 Prioridad baja
-
-#### L1. `robots`, `verification` y datos de la marca en una sola fuente
-
-- **Dónde**: `app/layout.tsx` (metadata global), `config/seo.ts`.
-- **Cómo**: centralizar `email`, `creator`, `verification` y `category` en `siteConfig`.
-
-> **Resuelto** — `feature/CentralizarConfigSeo`. `config/site.ts` es ahora la única fuente
-> de `email`, `category`, `formatDetection` y `verification`; `app/layout.tsx` consume
-> `siteConfig` y los pies de página y legales usan `siteConfig.email`. El HTML generado de
-> la metadata y de los enlaces `mailto:` se verificó idéntico antes y después
-> (`7a892d1`, `59a5492`, `3627173`).
-
-#### L2. Tipos duplicados y `types/` con declaraciones casi vacías
-
-- **Dónde**: `types/news.ts` (1 línea), `types/search.ts` (2 líneas), `types/planner.ts`.
-- **Cómo**: consolidar en módulos por dominio y re-exportar; o mantenerlos si son _barrels_
-  intencionales (documentarlo).
-
-> **Resuelto** — `feature/ConsolidarTipos`. Se eligió la segunda vía: los módulos casi
-> vacíos eran _barrels_ sin consumidores reales, así que se eliminaron y se documentó el
-> contrato de importación directa en `types/README.md` (`9c4af83`, `68242f9`). Ningún
-> fichero de `types/` queda sin usar.
-
-#### L3. Scripts de validación duplican lógica con `repositories/contentRepository.ts`
-
-- **Dónde**: `validation/contentAudit.ts` vs `contentRepository.validateContent()`.
-- **Problema**: hay tres validadores (`validateContent`, `validateCharacterSpoilers`,
-  `validateProgressRelations`) que recorren estructuras muy cercanas.
-- **Cómo**: unificarlos en un único runner en `scripts/` que delegue a cada validador
-  y presente el resumen completo (ya lo hace `audit:content`; consolidar la salida de `validate`).
-
-> **Resuelto** — `feature/UnificarValidadores`.
->
-> - `validateContent()` salió de `repositories/contentRepository.ts` a
->   `validation/contentIntegrity.ts`: no era acceso a datos sino un guard de build
->   (`b09349b`).
-> - Los tres validadores estructurales devuelven ahora el mismo tipo, `ValidationIssue`
->   (`scope`, `severity`, `subject`, `field`, `message`), en vez de `string[]` libre
->   (`c25b54b`).
-> - `validation/index.ts` expone `runValidation()`, un único punto de entrada, y
->   `scripts/validate-content.ts` imprime el resumen agrupado por ámbito y sale con
->   código 1 (`871d3aa`).
-> - `auditEditorialContent` conserva su propio tipo y su comando: describe la calidad
->   editorial de los expedientes y su `referenceDate` fija mantiene la auditoría
->   determinista.
-> - El solapamiento entre `contentIntegrity` y `progressRelations` (ambas comprueban los
->   pasos de una ruta) es intencionado y está documentado: cada validador se usa como
->   guard independiente y debe ser útil por sí solo.
-> - Cobertura añadida en `validation/contentIntegrity.test.ts`; 50 tests en verde.
-
-#### L4. `opencode.json` de herramienta en el repo
-
-- **Dónde**: raíz.
-- **Problema**: configuración personal de la herramienta de desarrollo versionada por error.
-- **Cómo**: añadir `opencode.json` a `.gitignore` o mantener solo `opencode.backup.json` como ejemplo.
-
-> **Resuelto** — `opencode.json` salió del control de versiones y tanto él como
-> `opencode.backup.json` quedaron en `.gitignore` (`f7cce94`, `ea442a6`). El fichero ya no
-> está en el repo. Este ítem se cerró antes de empezar la FASE 0 del roadmap.
+1. **Separación de responsabilidades clara**: `repositories/` aísla el acceso a datos;
+   `features/` encapsula UI por dominio; `config/`, `constants/` y `types/` concentran
+   configuración y contratos. Referencias: `config/site.ts`,
+   `repositories/contentRepository.ts`, `features/characters/directory/`.
+2. **Spoilers seguros por diseño** (`docs/spoiler-progress.md`): `canRevealSpoiler` +
+   `protectContent` (`services/progress/spoilerPolicy.ts`) sustituyen el contenido completo,
+   nunca parcial. Fail-closed sin `ready`, sin JS o con error (verificado en
+   `tests/e2e/account.spec.ts`).
+3. **Seguridad real**: RLS de solo propietario en todas las tablas
+   (`supabase/migrations/*.sql`), `assertPublicSupabaseKey` (`config/supabaseEnvironment.ts`),
+   consentimiento de cookies v2, PII saneada en analytics y proxy de imágenes que valida
+   hostname (`app/api/title-image/route.ts`).
+4. **Calidad de datos garantizada en build**: `npm run build` ejecuta `validate:content` +
+   `audit:content` y falla ante slugs duplicados, enlaces rotos, requisitos de spoiler
+   inválidos o relaciones rotas.
+5. **Tests sobre Postgres real**: los tests de migración ejecutan el SQL contra PGlite y
+   verifican RLS, constraints y cascadas, no solo que compile.
+6. **Degradación elegante**: RSS con fallback estático (`services/newsFeedService.ts`),
+   audio y analytics que nunca rompen la UI, stores que revierten ante escrituras fallidas.
 
 ---
 
-## 4. Nuevas funcionalidades propuestas
+## 3. Trabajo pendiente priorizado por impacto en la web
 
-Hoja de ruta priorizada. Cada idea incluye el _porqué_ y la _aproximación técnica_.
+Orden pensado para que cada bloque **mejore algo visible o desbloquee lo siguiente**. El
+detalle de ejecución vive en [`Roadmap.md`](../Roadmap.md).
 
-### P0 — Camino de valor inmediato
+### 3.1 Prioridad inmediata — acabado y experiencia
 
-| #   | Funcionalidad                                    | Aproximación técnica                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | **Watchlist “Siguiente a ver” por cuenta**       | Combinar `movie_progress` + título visto + `getNextWatch` (`services/progress/nextWatch.ts`) y persistirlo en `title_progress` (ver H1). Sección “CONTINUAR” en Home y en `/cuenta`.                                                                                                                                                                                                                                                                                                                                         |
-| 2   | **Sincronizar progreso multi-dispositivo**       | ✅ **Resuelto** (P0-2, ver H1). La preferencia `avoid_spoilers` ya se guardaba en `user_metadata` **y** ya se aplicaba en `buildSpoilerProgress`; la redacción original pedía "revisar si ya se lee" y la respuesta es que sí. Cubierto por `spoilerProgressState.test.ts`, `movieProgressStore.test.ts` y el e2e de `account.spec.ts`. La parte de títulos (volcado del progreso de invitado) se resolvió en `feature/ProgresoTitulosMultiDispositivo` sin tabla nueva, porque `movie_progress` ya guarda slugs de títulos. |
-| 3   | **Exportar progreso a Google Calendar completo** | **Resuelto**: `useCalendarExport` + `CalendarExportActions` exponen el servicio ya existente desde la ficha de cada título y desde la de cada ruta, no solo desde el planificador.                                                                                                                                                                                                                                                                                                                                           |
+#### H2. Refactor de estilos: salir del `@import` global monolítico
 
-### P1 — Funcionalidad de producto
+- **Dónde**: `app/globals.css` (53 líneas de `@import`) y `styles/*.css`,
+  `features/*/styles/*.css`.
+- **Estado**: 🟡 En curso. `features/search/Search.module.css` es el único CSS Module y sirve
+  de piloto (`76531d7`). Quedan 26 hojas y ~1.100 literales de color sin tokenizar.
+- **Problema**: la UI se resuelve por cascada global sin aislamiento; una regla puede romper
+  otra pantalla sin que ningún test lo detecte. El orden de los imports es carga semántica.
+- **Cómo**: migrar por feature a `*.module.css`, empezando por las pantallas de mayor tráfico
+  (home, directorios, fichas). Dejar `globals.css` solo para tokens y reset. Este ítem es el
+  **andamiaje del tema claro** (#17) y de la accesibilidad de contraste (M4).
+- **Impacto web**: alto (menos regresiones visuales, base para tema claro y responsive).
 
-| #   | Funcionalidad                              | Aproximación técnica                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4   | **Ranking comunitario real con agregados** | Reutilizar `character_favorites` como voto y exponer solo agregados en la sección de Home "TOP DE LA COMUNIDAD". **Resuelto** reutilizando la RPC `get_character_favorites()` en vez de añadir `top_characters()`.                                                                                                                                                                                                                                                                                                                                                                                       |
-| 5   | **Modo oscuro / tema editorial**           | Tokenizar colores en CSS custom props en `--accent` (ya existe el patrón con `--accent-2`), `prefers-color-scheme` + toggle persistido en cuenta y localStorage. **Parcialmente resuelto**: NEXUS ya es oscuro por diseño, así que se construyó la infraestructura de tema (script anti-FOUC en `<head>`, `data-theme`, `ThemeProvider`, control en `/cuenta` con persistencia y `prefers-color-scheme` en vivo) y la capa base de tokens (`--surface`, `--text`, `--line`). La paleta clara de las hojas de feature sigue siendo fase 2: quedan 600+ literals de color por tokenizar, pendiente de #13. |
-| 6   | **PWA (instalable + offline)**             | `manifest.webmanifest`, Service Worker que precachee rutas estáticas y el feed fallback; Next soporta `next-pwa` o config manual. El contenido editorial es estático, ideal para offline.                                                                                                                                                                                                                                                                                                                                                                                                                |
-| 7   | **Mapa de conexiones entre personajes**    | Hay `CharacterConnections` y datos de conexiones; dibujar un grafo interactivo (canvas/SVG, sin `three` si se puede) común a `docs/#` con los títulos que conectan.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 8   | **Feed de noticias por título/universo**   | El RSS ya trae 6 ítems; guardar categoría/imagen (`newsFeedService` normaliza pocos campos) y permitir filtrar el feed desde `/universos/[slug]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+#### M4. Accesibilidad: contraste, foco y verificación automática
 
-### P2 — Diferenciadores editoriales
+- **Dónde**: `styles/legal.css`, `styles/responsive.css`, `styles/mobile.css`,
+  `styles/navigation-aids.css`; etiquetas `eyebrow` y texto sobre fondos oscuros.
+- **Estado**: 🔴 Pendiente. No hay Lighthouse CI, pa11y ni axe en el flujo.
+- **Problema**: hay base accesible (`skip-link`, `aria-*`, `aria-pressed`), pero el contraste
+  AA y los estados de foco no se comprueban de forma automatizada y las reglas responsivas
+  viven fuera de los módulos de cada componente.
+- **Cómo**: integrar un test de contraste (pa11y o Lighthouse CI) en el flujo e2e y corregir
+  los avisos; mover las reglas responsivas a los CSS Modules de cada feature cuando H2 avance.
+- **Impacto web**: alto (lectura, inclusión y calidad editorial).
 
-| #   | Funcionalidad                                          | Aproximación técnica                                                                                                                                                                                      |
-| --- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 9   | **Línea de tiempo visual interactiva (“Incursiones”)** | Pasos de `viewingRoutes.ts` ya tienen orden; un componente tipo timeline vertical con scroll-snap y marcadores de saga por obra.                                                                          |
-| 10  | **Modo “Guía doblada / modos de visión”**              | `useViewMode` (ya existe en `TitleDirectory`), extender el mismo patrón a personajes (grid/lista/interactivo).                                                                                            |
-| 11  | **Notificaciones de estrenos (títulos `upcoming.ts`)** | `data/titles/upcoming.ts` ya existe; hook `useReleaseAlerts` con suscripción opcional por correo (Supabase Auth maglink) o Web Push.                                                                      |
-| 12  | **Analíticas de recorrido (funnel) en Analytics**      | `trackRouteView`, `trackPlannerPlanGenerated` ya existen; añadir un funil “home → personaje → título → ruta” con `trackEvent({ event: "funnel_step", ... })`.                                             |
-| 13  | **i18n (EN)**                                          | El contenido es literal puro (`data/**` con strings "es"): preparar `messages/` y un `LanguageProvider`; el auditor incluye la estructura para hacerlo incremental (empezando por metadata y navegación). |
+#### M2. Búsqueda: del índice en cliente a un endpoint cacheable
 
-### P3 — Backlog técnico (deuda a largo plazo)
+- **Dónde**: `services/searchService.ts` (índice construido en build),
+  `features/search/*`, `app/api/`.
+- **Estado**: 🔴 Pendiente. Solo existen `api/news` y `api/title-image`.
+- **Problema**: con ~70 personajes, ~90 títulos y entidades el coste aún es aceptable, pero
+  el índice completo se parsea en cada cliente y crecerá con cada ficha nueva.
+- **Cómo**: `app/api/search/route.ts` que reutilice `searchContent` como núcleo y responda ya
+  filtrado, con `Cache-Control: stale-while-revalidate`; el cliente solo dibuja.
+- **Impacto web**: medio-alto (rendimiento percibido y escalabilidad del catálogo).
 
-| #   | Funcionalidad                                                                                                                     |
-| --- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 14  | Migrar a contenido headless (MDX/Markdown) para que no-editoriales añadan fichas sin tocar TS.                                    |
-| 15  | Generar OG-images por personaje/título desde plantilla parametrizada (hoy hay `createSocialImage`, unificar el estilo).           |
-| 16  | End-to-end con usuarios reales en Supabase (hoy los e2e mapean la API remota; añadir un set con `testcontainers`/Supabase local). |
+#### P0-1. Watchlist "CONTINUAR / SIGUIENTE A VER"
+
+- **Dónde**: `services/progress/nextWatch.ts` (hoy solo lo usa `CharacterStory`), Home
+  (`features/home`) y `/cuenta`.
+- **Estado**: 🔴 Pendiente. La base (`movie_progress` multi-dispositivo + `getNextWatch`) ya
+  está lista.
+- **Problema**: el usuario tiene que recordar por dónde iba; no hay una entrada directa a la
+  siguiente obra.
+- **Cómo**: sección "CONTINUAR" en Home y `/cuenta` que combine progreso + `getNextWatch`
+  respetando `ready`/`allowSpoilers`. No necesita tabla nueva.
+- **Impacto web**: alto (retención y valor de producto inmediato).
+
+### 3.2 Evolución de producto
+
+#### P1-5. Completar el tema claro (fase 2 de #17)
+
+- **Dónde**: `services/theme/themePreference.ts` (`THEME_LIGHT_AVAILABLE = false`),
+  `features/theme/*`, hojas de cada feature.
+- **Estado**: 🟡 En curso. La infraestructura está completa (script anti-FOUC,
+  `data-theme`, `ThemeProvider`, control en `/cuenta`, `prefers-color-scheme` en vivo) y
+  bloquea el claro a propósito hasta que exista la paleta.
+- **Cómo**: tokenizar la paleta por feature (depende de H2/#13) y activar la bandera; hoy el
+  tema por defecto es `dark`, no `system`, para no aterrizar en un claro inexistente.
+- **Impacto web**: alto para lectores de día; no degrada nada mientras siga bloqueado.
+
+#### P1-6. PWA instalable y offline
+
+- **Dónde**: raíz (`manifest.webmanifest`, Service Worker); no existe hoy.
+- **Estado**: 🔴 Pendiente.
+- **Cómo**: manifiesto + SW que precachee rutas estáticas y el fallback del feed; el contenido
+  editorial es estático y encaja bien con offline. `next-pwa` o configuración manual.
+- **Impacto web**: medio (instalación, arranque y lectura sin conexión).
+
+#### P1-7. Mapa de conexiones entre personajes
+
+- **Dónde**: `CharacterConnections` y datos de conexiones ya existen.
+- **Estado**: 🔴 Pendiente (hay datos, no visualización).
+- **Cómo**: grafo interactivo en SVG/canvas (sin `three`), con los títulos que conectan a
+  cada personaje.
+- **Impacto web**: medio (diferenciador editorial y descubrimiento).
+
+#### P1-8. Feed de noticias por título/universo
+
+- **Dónde**: `services/newsFeedService.ts` (normaliza 6 ítems), `app/universos/[slug]`.
+- **Estado**: 🔴 Pendiente.
+- **Cómo**: guardar categoría/imagen en la normalización y permitir filtrar el feed desde la
+  página de universo.
+- **Impacto web**: medio (contenido vivo y contextualizado).
+
+### 3.3 Refinamiento editorial
+
+#### P2-9. Línea de tiempo visual interactiva ("Incursiones")
+
+- **Dónde**: `data/viewingRoutes` + `features/viewing-routes/*`.
+- **Cómo**: timeline vertical con scroll-snap y marcadores de saga por obra.
+
+#### P2-10. Modos de visión para personajes (grid/lista/interactivo)
+
+- **Dónde**: patrón de `viewMode` en `features/titles/directory/hooks/useTitleDirectory.ts`;
+  extenderlo a `features/characters`.
+- **Cómo**: reutilizar el patrón de estado/URL (`?vista=`) del directorio de títulos.
+
+#### P2-11. Notificaciones de estrenos
+
+- **Dónde**: `data/titles/upcoming.ts` ya existe.
+- **Cómo**: hook `useReleaseAlerts` con suscripción opcional (magic link de Supabase o Web
+  Push), gestionada desde `/cuenta`. Depende de la persistencia de progreso ya resuelta.
+
+#### P2-12. Analíticas de recorrido (funnel)
+
+- **Dónde**: `services/analytics/index.ts` (`trackPageView`, `trackEvent`).
+- **Cómo**: funil `home → personaje → título → ruta` con `trackEvent({ event: "funnel_step" })`
+  reutilizando los eventos existentes.
+
+#### P2-13. i18n (EN)
+
+- **Dónde**: todo el contenido literal de `data/**` y la navegación.
+- **Cómo**: `messages/` + `LanguageProvider` incremental (metadata y navegación primero).
+
+### 3.4 Deuda técnica y horizonte
+
+| #     | Ítem                              | Nota                                                                                |
+| ----- | --------------------------------- | ----------------------------------------------------------------------------------- |
+| P3-14 | Contenido headless (MDX/Markdown) | Permite añadir fichas sin tocar TS.                                                 |
+| P3-15 | Unificar imágenes sociales        | Ya hay `opengraph-image` por ruta; falta un estilo común sobre `createSocialImage`. |
+| P3-16 | E2E contra Supabase real          | Hoy los e2e mockean la API remota; añadir `testcontainers`/Supabase local.          |
 
 ---
 
-## 5. Conclusión
+## 4. Por qué este orden
 
-El proyecto está en un estado notablemente sano. Las debilidades detectadas son de
-**evolución y consistencia**, no de corrección urgente. Las tres acciones con mayor
-retorno serían:
+| Criterio           | Peso  | Cómo se aplica                                                           |
+| ------------------ | ----- | ------------------------------------------------------------------------ |
+| Impacto en usuario | Alto  | Watchlist, accesibilidad, búsqueda y tema claro mejoran el uso diario.   |
+| Desbloqueo         | Alto  | H2 (#13) desbloquea tema claro y simplifica la accesibilidad responsiva. |
+| Riesgo             | Alto  | CSS y accesibilidad tocan todas las pantallas; mejor con red de tests.   |
+| Esfuerzo           | Medio | Los ítems S/M se intercalan para mantener entregas frecuentes.           |
+| Dependencias       | Alto  | #16 (watchlist) ya no depende de una tabla nueva: la base está resuelta. |
 
-1. **H1 (persistencia remota completa)** — habilita multi-dispositivo y Watchlist, dos
-   funcionalidades pedidas por cualquier usuario de una guía de visionado.
-2. **H2 (CSS modular)** — el mayor ahorro de dolor futuro en un proyecto con tantas pantallas.
-3. **P1-4 (ranking comunitario real)** — cerrado: la sección "TOP DE LA COMUNIDAD" de Home
-   pinta el agregado de `get_character_favorites()`, que ya expone solo conteos.
+Reglas de secuencia vigentes:
+
+1. **H2 antes que P1-5** (sin tokens no hay paleta clara).
+2. **M4 en paralelo a H2**, usando los CSS Modules nuevos como primera superficie auditada.
+3. **P0-1, M2 y P1-6 son independientes** entre sí y del bloque CSS.
+4. Las fases 3–5 del roadmap siguen siendo paralelizables entre sí.
+
+---
+
+## 5. Mapa con `Roadmap.md`
+
+| Auditoría | Roadmap     | Estado real                                                      |
+| --------- | ----------- | ---------------------------------------------------------------- |
+| H2        | #13         | 🟡 Piloto `Search.module.css`; pendiente el resto.               |
+| M4        | #14         | 🔴 Sin test automático de contraste.                             |
+| M2        | #15         | 🔴 Sin `app/api/search`.                                         |
+| P0-1      | #16         | 🔴 Base lista (`getNextWatch` + `movie_progress`).               |
+| P1-5      | #17         | 🟡 Infraestructura de tema lista; paleta clara pendiente de #13. |
+| P1-6..8   | #18–20      | 🔴 Pendientes.                                                   |
+| P2-9..13  | #21–24, #43 | 🔴 Pendientes.                                                   |
+| P3-14..16 | #40–42      | 🔴 Pendientes.                                                   |
+
+---
+
+## 6. Historial de ítems resueltos
+
+Se conservan aquí para no perder trazabilidad, pero ya **no son trabajo pendiente**.
+
+### 6.1 Deuda técnica cerrada
+
+| ID  | Tema                                      | Evidencia                                                                                                                            |
+| --- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| H1  | Progreso de invitado → cuenta             | `features/account/importGuestProgress.ts`; sin tabla `title_progress` porque `movie_progress` ya guarda slugs de títulos.            |
+| H3  | Formato y diffs                           | `.prettierrc` + `husky`/`lint-staged`; 47 ficheros normalizados; `prettier --check` en verde (`90664ff`).                            |
+| H4  | Dependencias pesadas                      | `three` fuera; `gsap` diferido en `StorylineRail` y estático en `CharacterStory` (parpadeo); `sharp` se queda por runtime (Next 16). |
+| M1  | Bootstrapping duplicado en páginas índice | `components/layout/EditorialShell` con slots; `skip-link` sigue en `app/layout.tsx`.                                                 |
+| M3  | `sitemap.ts` con fecha fija               | `lastModified` derivado de `reviewedAt` vía `utils/editorialDate.ts` (`164fc58`, `5704394`, `bdbac98`).                              |
+| L1  | `robots`, `verification` y marca          | `config/site.ts` como única fuente; `app/layout.tsx` y pies/legales la consumen.                                                     |
+| L2  | Tipos duplicados / barrels vacíos         | Eliminados; contrato de importación directa en `types/README.md`.                                                                    |
+| L3  | Validadores duplicados                    | `validation/index.ts` con `runValidation()`; `contentIntegrity` fuera de `repositories/`; 50 tests en verde.                         |
+| L4  | `opencode.json` versionado                | Fuera del índice y en `.gitignore`.                                                                                                  |
+
+### 6.2 Producto y cuenta cerrados
+
+| ID   | Tema                                   | Evidencia                                                                                                                           |
+| ---- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| P0-2 | Sincronizar progreso multi-dispositivo | `avoid_spoilers` en `user_metadata` ya se aplicaba en `buildSpoilerProgress`; volcado de invitado resuelto en H1.                   |
+| P0-3 | Exportar a Google Calendar completo    | `useCalendarExport` + `CalendarExportActions` desde ficha de título y de ruta, no solo desde el planificador.                       |
+| P1-4 | Ranking comunitario real               | Se reutiliza `get_character_favorites()`; `features/home/components/CommunityTop` ordena con `utils/communityTop.rankCommunityTop`. |
+
+> **Medición pendiente (no trabajo pendiente)**: la reducción de bundle inicial de H4 no es
+> apreciable mientras `CharacterStory` importe GSAP estático.
+
+---
+
+## 7. Conclusión y siguiente paso
+
+El proyecto está **sano y sin defectos críticos**. Las debilidades que quedan son de acabado y
+evolución. Con el estado actual del código, el orden con mayor retorno es:
+
+1. **Terminar H2/13** (CSS Modules por feature) — desbloquea tema claro, responsive y
+   accesibilidad, y reduce el dolor de toda pantalla futura.
+2. **M4/14** (contraste y test automático) — barato y de impacto directo en lectura.
+3. **P0-1/16** (watchlist "CONTINUAR") — la funcionalidad con más valor por esfuerzo, ya sin
+   dependencias de datos.
+4. **M2/15** (búsqueda en servidor) antes de que el catálogo crezca más.
+5. **P1-5** (activar tema claro) en cuanto H2 esté suficientemente avanzado.
+
+Con eso, NEXUS pasa de "proyecto fan muy bien hecho" a "producto editorial pulido".
